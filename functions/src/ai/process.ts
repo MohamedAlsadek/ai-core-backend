@@ -45,9 +45,10 @@ function maxCompletionTokens(task: TaskType): number {
       // of headroom even with multi-byte characters.
       return 600;
     case "coachReport":
-      // A weekly report is ~600 output tokens; 1024 is headroom
-      // without room for a rambling rewrite.
-      return 1024;
+      // A weekly report with title, coach note and tagged actions is
+      // ~800 output tokens; 1400 is headroom without room for a
+      // rambling rewrite.
+      return 1400;
     default:
       return 512;
   }
@@ -64,6 +65,9 @@ const JSON_TASKS = new Set<TaskType>(["enhanceAll", "cleanupAndTitle", "moodAnal
 const COACH_REPORT_FACTS_VERSION = "1";
 const MAX_FACTS_CHARS = 8192;
 const COACH_REPORT_VERDICTS = new Set(["onTrack", "needsChange", "tooEarly"]);
+const COACH_REPORT_ACTION_KINDS = new Set([
+  "easierWeek", "repeatMissed", "slowerStart", "steadyLonger", "keepPlan", "restFirst",
+]);
 
 // Facts-schema allow-list (review round 1, m4): the facts object is
 // exactly CoachReportFacts.toJson() v1 — no extra keys, no per-field
@@ -230,32 +234,52 @@ function sanitizeCoachReport(
     return out;
   };
 
+  const reject = (reason: string): null => {
+    functions.logger.warn("[processAi] coachReport rejected", {reason});
+    return null;
+  };
+
   const headline = cleanStr(p["headline"], 280);
   const evidence = cleanStr(p["evidence"], 560);
   const loadCheck = cleanStr(p["loadCheck"], 560);
   const nextFocus = cleanStr(p["nextFocus"], 560);
-  const improving = cleanList(p["improving"], 6, 280);
+  // An early week can honestly have nothing improving yet.
+  const improving = Array.isArray(p["improving"]) && p["improving"].length === 0 ?
+    [] :
+    cleanList(p["improving"], 6, 280);
   const changes = cleanList(p["changes"], 3, 280);
-  if (
-    headline === null || evidence === null || loadCheck === null ||
-    nextFocus === null || improving === null || changes === null
-  ) {
-    return null;
-  }
+  if (headline === null) return reject("headline");
+  if (evidence === null) return reject("evidence");
+  if (loadCheck === null) return reject("loadCheck");
+  if (nextFocus === null) return reject("nextFocus");
+  if (improving === null) return reject("improving");
+  if (changes === null) return reject("changes");
   const verdict = p["verdict"];
   if (
     typeof verdict !== "string" || !COACH_REPORT_VERDICTS.has(verdict) ||
     verdict !== expectedVerdict
   ) {
-    return null;
+    return reject("verdict");
   }
+  // A forecast line is only legal with a forecast in the facts. An
+  // empty or unsupported one is dropped, never published.
   const forecastRaw = p["forecastLine"];
-  let forecastLine: string | undefined;
-  if (forecastRaw !== undefined && forecastRaw !== null) {
-    if (!hasForecast) return null;
-    const f = cleanStr(forecastRaw, 280);
-    if (f === null) return null;
-    forecastLine = f;
+  const forecastLine = hasForecast ? cleanStr(forecastRaw, 280) ?? undefined : undefined;
+
+  // Optional presentation fields. A bad optional field is dropped, never
+  // fatal: the client has a template for each.
+  let title = cleanStr(p["title"], 60);
+  if (title !== null && /\d/.test(title)) title = null;
+  const coachNote = cleanStr(p["coachNote"], 320);
+  let actionKinds: string[] | null = null;
+  const kindsRaw = p["actionKinds"];
+  if (Array.isArray(kindsRaw) && kindsRaw.length === changes.length &&
+    kindsRaw.every((k) => typeof k === "string" && COACH_REPORT_ACTION_KINDS.has(k))) {
+    actionKinds = kindsRaw as string[];
+  }
+  if (facts["illOrInjuredWeek"] === true && actionKinds !== null &&
+    actionKinds.some((k) => k !== "restFirst" && k !== "keepPlan")) {
+    actionKinds = null;
   }
 
   return {
@@ -266,6 +290,9 @@ function sanitizeCoachReport(
     loadCheck,
     nextFocus,
     ...(forecastLine !== undefined ? {forecastLine} : {}),
+    ...(title !== null ? {title} : {}),
+    ...(coachNote !== null ? {coachNote} : {}),
+    ...(actionKinds !== null ? {actionKinds} : {}),
     verdict,
   };
 }

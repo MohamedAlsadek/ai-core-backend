@@ -67,6 +67,10 @@ function maxCompletionTokens(task) {
     switch (task) {
         case "chat":
             return 1024;
+        case "custom":
+            // Fitness100 sends a full workout or weekly report through this
+            // task. 512 cuts the JSON off.
+            return 2048;
         case "cleanupTranscript":
         case "cleanupAndTitle":
             return 16384;
@@ -76,12 +80,122 @@ function maxCompletionTokens(task) {
             // Output is a small JSON object with a 280-char note; 600 is plenty
             // of headroom even with multi-byte characters.
             return 600;
+        case "coachReport":
+            // A weekly report with title, coach note and tagged actions is
+            // ~800 output tokens; 1400 is headroom without room for a
+            // rambling rewrite.
+            return 1400;
         default:
             return 512;
     }
 }
 // Tasks that return a JSON object (enhanceAll). actions/tags return arrays — must use plain text.
-const JSON_TASKS = new Set(["enhanceAll", "cleanupAndTitle", "moodAnalysis", "voiceMoodInfer"]);
+const JSON_TASKS = new Set(["enhanceAll", "cleanupAndTitle", "moodAnalysis", "voiceMoodInfer", "coachReport"]);
+// ── coachReport contract (ZoneKeeper Weekly AI Coach Report) ───────────────
+// The facts JSON is versioned and bounded: a few hundred tokens of computed
+// aggregates, never raw series, routes, or free text. The server validates
+// the shape at the boundary and the verdict + output shape after generation;
+// the client re-checks every number on-device before showing it.
+const COACH_REPORT_FACTS_VERSION = "1";
+const MAX_FACTS_CHARS = 8192;
+const COACH_REPORT_VERDICTS = new Set(["onTrack", "needsChange", "tooEarly"]);
+const COACH_REPORT_ACTION_KINDS = new Set([
+    "easierWeek", "repeatMissed", "slowerStart", "steadyLonger", "keepPlan", "restFirst",
+]);
+// Facts-schema allow-list (review round 1, m4): the facts object is
+// exactly CoachReportFacts.toJson() v1 — no extra keys, no per-field
+// type surprises. The client only ever sends these keys; anything
+// else is rejected at the boundary so extra fields can't ride into
+// the prompt via JSON.stringify({facts, coach}). A future facts
+// version adds its keys here alongside the version bump.
+const COACH_REPORT_FACTS_SHAPE = {
+    version: "string",
+    weekStartMs: "number",
+    weekLabel: "string",
+    qualifyingRuns: "number",
+    totalRuns: "number",
+    runsSinceMs: "number",
+    sessionsDone: "number",
+    sessionsPlanned: "number",
+    weekMinutes: "number",
+    prevWeekMinutes: "number",
+    fourWeekAvgMinutes: "number",
+    verdict: "string",
+    referenceHrBpm: "number",
+    z2PaceNowSecPerKm: "number",
+    z2PaceDelta4wkSecPerKm: "number",
+    z2PaceSamples: "number",
+    weekDistanceKm: "number",
+    restingHrBpm: "number",
+    restingHrDelta30d: "number",
+    driftPct: "number",
+    prevDriftPct: "number",
+    loadJumpPct: "number",
+    acuteChronicRatio: "number",
+    loadFlag: "boolean",
+    restingHrFlag: "boolean",
+    missedSessionsFlag: "boolean",
+    driftRisingFlag: "boolean",
+    illOrInjuredWeek: "boolean",
+    streakPauseActive: "boolean",
+    longestInZoneMin: "number",
+    hardRuns: "number",
+    forecast: "forecast",
+    goalLabel: "string",
+    targetPaceSecPerKm: "number",
+};
+const COACH_REPORT_FACTS_REQUIRED = [
+    "version", "weekStartMs", "weekLabel", "qualifyingRuns", "totalRuns",
+    "runsSinceMs", "sessionsDone", "sessionsPlanned", "weekMinutes",
+    "prevWeekMinutes", "fourWeekAvgMinutes", "verdict", "loadFlag",
+    "restingHrFlag", "missedSessionsFlag", "driftRisingFlag",
+    "illOrInjuredWeek", "streakPauseActive", "hardRuns",
+];
+const COACH_REPORT_FORECAST_SHAPE = {
+    earliestMs: "number",
+    latestMs: "number",
+    sampleRuns: "number",
+    confidence: "string",
+    targetPaceSecPerKm: "number",
+};
+/** First schema violation in a coachReport facts object, or null when it matches v1 exactly. */
+function coachReportFactsError(facts) {
+    if (!facts || typeof facts !== "object" || Array.isArray(facts)) {
+        return "coachReport requires a facts object";
+    }
+    const record = facts;
+    for (const key of Object.keys(record)) {
+        const expected = COACH_REPORT_FACTS_SHAPE[key];
+        if (expected === undefined)
+            return `coachReport facts has unknown key: ${key}`;
+        const value = record[key];
+        if (expected === "forecast") {
+            if (!value || typeof value !== "object" || Array.isArray(value)) {
+                return "coachReport facts.forecast must be an object";
+            }
+            const forecast = value;
+            for (const fkey of Object.keys(forecast)) {
+                const fExpected = COACH_REPORT_FORECAST_SHAPE[fkey];
+                if (fExpected === undefined)
+                    return `coachReport facts.forecast has unknown key: ${fkey}`;
+                if (typeof forecast[fkey] !== fExpected)
+                    return `coachReport facts.forecast.${fkey} must be a ${fExpected}`;
+            }
+            for (const fkey of Object.keys(COACH_REPORT_FORECAST_SHAPE)) {
+                if (!(fkey in forecast))
+                    return `coachReport facts.forecast missing key: ${fkey}`;
+            }
+        }
+        else if (typeof value !== expected) {
+            return `coachReport facts.${key} must be a ${expected}`;
+        }
+    }
+    for (const key of COACH_REPORT_FACTS_REQUIRED) {
+        if (!(key in record))
+            return `coachReport facts missing key: ${key}`;
+    }
+    return null;
+}
 /** Strip leading "Title:" or "**Title:**" line from cleanup transcript output. */
 function stripLeadingTitle(text) {
     var _a, _b;
@@ -108,6 +222,113 @@ function extractJsonArray(raw) {
         return [];
     }
 }
+/**
+ * Validate + sanitize a coachReport model response against the facts it
+ * was asked to narrate. Returns the allowlisted sections object, or null
+ * when the output breaks the contract (bad JSON, missing/extra sections,
+ * a verdict that disagrees with the deterministic facts verdict, a
+ * forecast line with no forecast in the facts, or an over-long field).
+ * A null here is a 502 to the client, which falls back to its on-device
+ * template rendering — never a half-valid report.
+ */
+function sanitizeCoachReport(raw, body) {
+    var _a, _b;
+    const facts = ((_a = body.facts) !== null && _a !== void 0 ? _a : {});
+    const expectedVerdict = facts["verdict"];
+    const hasForecast = typeof facts["forecast"] === "object" && facts["forecast"] !== null;
+    let parsed;
+    try {
+        const trimmed = raw.trim();
+        const start = trimmed.indexOf("{");
+        const end = trimmed.lastIndexOf("}");
+        if (start === -1 || end === -1 || end <= start)
+            return null;
+        parsed = JSON.parse(trimmed.substring(start, end + 1));
+    }
+    catch (_c) {
+        return null;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return null;
+    }
+    const p = parsed;
+    const cleanStr = (v, max) => {
+        if (typeof v !== "string")
+            return null;
+        const s = v.trim();
+        if (s.length === 0 || s.length > max)
+            return null;
+        return s;
+    };
+    const cleanList = (v, maxItems, maxLen) => {
+        if (!Array.isArray(v) || v.length === 0 || v.length > maxItems)
+            return null;
+        const out = [];
+        for (const item of v) {
+            const s = cleanStr(item, maxLen);
+            if (s === null)
+                return null;
+            out.push(s);
+        }
+        return out;
+    };
+    const reject = (reason) => {
+        functions.logger.warn("[processAi] coachReport rejected", { reason });
+        return null;
+    };
+    const headline = cleanStr(p["headline"], 280);
+    const evidence = cleanStr(p["evidence"], 560);
+    const loadCheck = cleanStr(p["loadCheck"], 560);
+    const nextFocus = cleanStr(p["nextFocus"], 560);
+    // An early week can honestly have nothing improving yet.
+    const improving = Array.isArray(p["improving"]) && p["improving"].length === 0 ?
+        [] :
+        cleanList(p["improving"], 6, 280);
+    const changes = cleanList(p["changes"], 3, 280);
+    if (headline === null)
+        return reject("headline");
+    if (evidence === null)
+        return reject("evidence");
+    if (loadCheck === null)
+        return reject("loadCheck");
+    if (nextFocus === null)
+        return reject("nextFocus");
+    if (improving === null)
+        return reject("improving");
+    if (changes === null)
+        return reject("changes");
+    const verdict = p["verdict"];
+    if (typeof verdict !== "string" || !COACH_REPORT_VERDICTS.has(verdict) ||
+        verdict !== expectedVerdict) {
+        return reject("verdict");
+    }
+    // A forecast line is only legal with a forecast in the facts. An
+    // empty or unsupported one is dropped, never published.
+    const forecastRaw = p["forecastLine"];
+    const forecastLine = hasForecast ? (_b = cleanStr(forecastRaw, 280)) !== null && _b !== void 0 ? _b : undefined : undefined;
+    // Optional presentation fields. A bad optional field is dropped, never
+    // fatal: the client has a template for each.
+    let title = cleanStr(p["title"], 60);
+    if (title !== null && /\d/.test(title))
+        title = null;
+    const coachNote = cleanStr(p["coachNote"], 320);
+    let actionKinds = null;
+    const kindsRaw = p["actionKinds"];
+    if (Array.isArray(kindsRaw) && kindsRaw.length === changes.length &&
+        kindsRaw.every((k) => typeof k === "string" && COACH_REPORT_ACTION_KINDS.has(k))) {
+        actionKinds = kindsRaw;
+    }
+    if (facts["illOrInjuredWeek"] === true && actionKinds !== null &&
+        actionKinds.some((k) => k !== "restFirst" && k !== "keepPlan")) {
+        actionKinds = null;
+    }
+    return Object.assign(Object.assign(Object.assign(Object.assign(Object.assign({ headline,
+        evidence,
+        improving,
+        changes,
+        loadCheck,
+        nextFocus }, (forecastLine !== undefined ? { forecastLine } : {})), (title !== null ? { title } : {})), (coachNote !== null ? { coachNote } : {})), (actionKinds !== null ? { actionKinds } : {})), { verdict });
+}
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024; // max upload for `transcribe` task
 // Tasks that don't go through the chat completions path
 const NON_CHAT_TASKS = new Set(["embed", "transcribe"]);
@@ -118,7 +339,7 @@ const ALLOWED_TASKS = new Set([
     "summarize", "title", "actions", "tags", "chat", "enhanceAll", "custom",
     "embed", "transcribe", "mainPoints", "meetingReport", "cleanupTranscript",
     "draftEmail", "draftBlog", "translate", "draftTweet", "cleanupAndTitle",
-    "moodAnalysis", "voiceMoodInfer",
+    "moodAnalysis", "voiceMoodInfer", "coachReport",
 ]);
 // Fields a client is NEVER allowed to set. Stripped before any downstream
 // code reads from the body so a future refactor can't accidentally honor
@@ -134,6 +355,7 @@ const ALLOWED_APP_IDS = new Set([
     "fitness",
     "journal",
     "moodtracker",
+    "zonekeeper",
     "default",
 ]);
 exports.processAi = functions.https.onRequest({
@@ -198,6 +420,43 @@ exports.processAi = functions.https.onRequest({
         const v1Count = Array.isArray(body.moodEntries) ? body.moodEntries.length : 0;
         if (v2Count < 2 && v1Count < 2) {
             res.status(400).json({ error: "moodAnalysis requires at least 2 mood entries" });
+            return;
+        }
+    }
+    if (task === "coachReport") {
+        // Facts-JSON-only input, bounded and versioned. Anything else is
+        // not a coach report — reject it at the boundary so a client
+        // can't smuggle raw series, routes, or free text past the prompt.
+        const facts = body["facts"];
+        const factsJson = typeof facts === "object" && facts !== null ?
+            JSON.stringify(facts) :
+            "";
+        if (!facts || typeof facts !== "object" || Array.isArray(facts)) {
+            res.status(400).json({ error: "coachReport requires a facts object" });
+            return;
+        }
+        const schemaError = coachReportFactsError(facts);
+        if (schemaError) {
+            res.status(400).json({ error: schemaError });
+            return;
+        }
+        if (factsJson.length > MAX_FACTS_CHARS) {
+            res.status(400).json({ error: `coachReport facts too large (${factsJson.length} chars). Max ${MAX_FACTS_CHARS}.` });
+            return;
+        }
+        const factsRecord = facts;
+        if (factsRecord["version"] !== COACH_REPORT_FACTS_VERSION) {
+            res.status(400).json({ error: `coachReport facts version must be ${COACH_REPORT_FACTS_VERSION}` });
+            return;
+        }
+        const verdict = factsRecord["verdict"];
+        if (typeof verdict !== "string" || !COACH_REPORT_VERDICTS.has(verdict)) {
+            res.status(400).json({ error: "coachReport facts need a valid verdict (onTrack, needsChange, tooEarly)" });
+            return;
+        }
+        const coach = body["coach"];
+        if (coach !== undefined && (typeof coach !== "string" || coach.length > 40)) {
+            res.status(400).json({ error: "coachReport coach must be a short string" });
             return;
         }
     }
@@ -476,6 +735,27 @@ exports.processAi = functions.https.onRequest({
             catch (_15) {
                 result = { title: "", cleanTranscript: raw.trim() };
             }
+        }
+        else if (task === "coachReport") {
+            // ── Sanitize: never trust the model's output, always allowlist.
+            // The verdict must echo the deterministic verdict in the facts —
+            // the model words it, never decides it. A forecast line is only
+            // legal when the facts carry a forecast. Anything else fails
+            // validation and the client falls back to its template rendering.
+            const sanitized = sanitizeCoachReport(raw, body);
+            if (sanitized === null) {
+                (0, tracker_1.trackUsage)({
+                    appId,
+                    userId: clientId,
+                    feature: task,
+                    model: MODEL,
+                    promptTokens,
+                    completionTokens,
+                }).catch(() => { });
+                res.status(502).json({ error: "Coach report output failed validation" });
+                return;
+            }
+            result = sanitized;
         }
         else if (task === "actions" || task === "tags") {
             result = extractJsonArray(raw);
