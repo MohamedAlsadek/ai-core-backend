@@ -19,7 +19,8 @@ export type TaskType =
   | "draftTweet"
   | "cleanupAndTitle"
   | "moodAnalysis"
-  | "voiceMoodInfer";
+  | "voiceMoodInfer"
+  | "coachReport";
 
 interface Note {
   id?: number;
@@ -153,6 +154,15 @@ export interface TaskPayload {
   // (or we want to re-run inference on a stored transcript), it can skip the
   // transcription step entirely. Mutually exclusive with audioBase64.
   voiceTranscript?: string;
+
+  // coachReport (ZoneKeeper Weekly AI Coach Report) — the deterministic
+  // facts JSON computed on-device (see ZoneKeeper
+  // `packages/coaching/lib/src/coach_report_stats.dart`). The model
+  // receives ONLY these facts + the fixed instructions below. It never
+  // sees raw HR series, routes, or free text. `coach` is the chosen
+  // coach's display name (Maya/Ryan/Zoe/Alex) for voice only.
+  facts?: Record<string, unknown>;
+  coach?: string;
 }
 
 function noteText(note: Note): string {
@@ -590,6 +600,27 @@ Return ONLY the JSON object. No code fences. No prose.`;
       return [
         {role: "system", content: system},
         {role: "user", content: transcript || "(no transcript available)"},
+      ];
+    }
+
+    case "coachReport": {
+      // ZoneKeeper Weekly AI Coach Report. The facts JSON is the ONLY
+      // input: every number the model may print is in it, with values,
+      // units, comparison windows, sample counts and confidence flags.
+      // The forecast (when present) is a pre-computed date RANGE — the
+      // model words it, never re-derives it, never collapses it to a
+      // single date. The deterministic verdict in the facts is the
+      // verdict; the model words it, never decides it (process.ts
+      // rejects a response whose verdict disagrees).
+      const facts = payload.facts;
+      if (!facts || typeof facts !== "object") {
+        throw new Error("coachReport requires a facts object");
+      }
+      const coach = (payload.coach ?? "Maya").trim() || "Maya";
+      const system = `You are ${coach}, the runner's coach, writing a weekly training report in plain, calm language. You receive ONLY a JSON object of computed facts about the runner's week. Use ONLY the numbers in that JSON. Never invent a number, a date, a workout, a pace, or a cause. Never mention sleep, recovery, illness, readiness, or any medical topic. Never diagnose, never name a condition, never say what a heart rate means for health. Never present a heart rate as safe or dangerous. Never prescribe rest or a number of rest days; if a flag is present, say only that an easier week is worth considering. If the facts carry a forecast, word the given date RANGE exactly as given — never a single date, never "you will". If there is no forecast, say nothing about the future beyond the next planned session. Return JSON only, with exactly these keys: headline (1-2 lines), evidence (1-2 lines), improving (list of strings, numbers only, each with its comparison window), changes (at most 3 concrete actions, each tied to a number in the facts), loadCheck (one line), nextFocus (one sentence naming the single most useful next session), forecastLine (optional, only when the facts carry a forecast), verdict (exactly one of: onTrack, needsChange, tooEarly — and it MUST match the verdict in the facts). Do not write a safety line yourself — the app adds it.`;
+      return [
+        {role: "system", content: system},
+        {role: "user", content: JSON.stringify({facts, coach})},
       ];
     }
 

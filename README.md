@@ -9,6 +9,7 @@ Apps (Flutter / Web / etc.)
   ├── Voice Notes AI (voicenote)
   ├── Fitness app (fitness)
   ├── Journal app (journal)
+  ├── ZoneKeeper (zonekeeper)
   └── Future apps...
         │
         ▼
@@ -83,7 +84,7 @@ Generic AI endpoint. All requests must be `POST` with `Content-Type: application
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `task` | string | ✅ | One of: `summarize`, `title`, `actions`, `tags`, `chat`, `enhanceAll`, `custom`, `embed` |
+| `task` | string | ✅ | One of: `summarize`, `title`, `actions`, `tags`, `chat`, `enhanceAll`, `custom`, `embed`, `coachReport` |
 | `appId` | string | ✅ | Your app ID (must be in `ALLOWED_APP_IDS`). Default: `"default"` |
 
 #### Tasks and payloads
@@ -98,6 +99,30 @@ Generic AI endpoint. All requests must be `POST` with `Content-Type: application
 | `chat` | `messages: [{ role, content }]`, `contextNotes?`, `contextChunks?` | `{ result: string }` |
 | `custom` | `systemPrompt`, `userPrompt` | `{ result: string }` |
 | `embed` | `texts: string[]` (max 2048) | `{ result: number[][] }` |
+| `coachReport` | `facts: {...}` (versioned aggregates, see below), `coach?: string` | `{ result: { headline, evidence, improving[], changes[], loadCheck, nextFocus, forecastLine?, verdict } }` |
+
+#### `coachReport` facts object (ZoneKeeper weekly AI Coach Report)
+
+The client sends ONLY a versioned facts JSON — computed deterministically on-device, never raw health series, routes, or free text. The server words the pre-computed numbers; it never invents one. Required shape:
+
+```json
+{
+  "version": "1",
+  "verdict": "onTrack",
+  "z2PaceDelta4wkSecPerKm": -6,
+  "qualifyingRuns": 8,
+  "sessionsDone": 3,
+  "sessionsPlanned": 3,
+  "weekMinutes": 145,
+  "prevWeekMinutes": 130,
+  "fourWeekAvgMinutes": 132,
+  "restingHrDelta30d": 1,
+  "driftPct": 4.2,
+  "forecast": { "earliestMs": 0, "latestMs": 0, "confidence": "fair" }
+}
+```
+
+Server validation rejects the request (400) when `facts` is missing, oversized (>8192 chars JSON), `version` is not `"1"`, or `verdict` is outside `onTrack` / `needsChange` / `tooEarly`. The returned sections are validated again before responding (verdict must echo the facts verdict; `forecastLine` only when the facts carry a forecast); an invalid model reply is a 502 so the client falls back to its on-device template. The model prompt forbids sleep, recovery, illness, readiness, diagnoses, condition names, causes, and any number not in the facts.
 
 #### Note object shape
 
@@ -216,4 +241,5 @@ See `docs/SETUP.md` for:
 | voicenote | ✅ Live |
 | fitness | 📋 Pre-registered |
 | journal | 📋 Pre-registered |
+| zonekeeper | 📋 Pre-registered (`coachReport` task) |
 | default | Fallback for testing |
