@@ -315,7 +315,7 @@ function extractJsonArray(raw: string): string[] {
  * Validate + sanitize a coachReport model response against the facts it
  * was asked to narrate. Returns the allowlisted sections object, or null
  * when the output breaks the contract (bad JSON, missing/extra sections,
- * a verdict that disagrees with the deterministic facts verdict, a
+ * facts with no valid verdict (the facts' verdict always ships), a
  * forecast line with no forecast in the facts, or an over-long field).
  * A null here is a 502 to the client, which falls back to its on-device
  * template rendering — never a half-valid report.
@@ -381,13 +381,12 @@ function sanitizeCoachReport(
   if (nextFocus === null) return reject("nextFocus");
   if (improving === null) return reject("improving");
   if (changes === null) return reject("changes");
-  const verdict = p["verdict"];
-  if (
-    typeof verdict !== "string" || !COACH_REPORT_VERDICTS.has(verdict) ||
-    verdict !== expectedVerdict
-  ) {
+  // The verdict is decided by the facts, never by the model, so the
+  // facts' verdict is what ships whatever the model echoed.
+  if (typeof expectedVerdict !== "string" || !COACH_REPORT_VERDICTS.has(expectedVerdict)) {
     return reject("verdict");
   }
+  const verdict = expectedVerdict;
   // A forecast line is only legal with a forecast in the facts. An
   // empty or unsupported one is dropped, never published.
   const forecastRaw = p["forecastLine"];
@@ -959,8 +958,8 @@ export const processAi = functions.https.onRequest(
         }
       } else if (task === "coachReport") {
         // ── Sanitize: never trust the model's output, always allowlist.
-        // The verdict must echo the deterministic verdict in the facts —
-        // the model words it, never decides it. A forecast line is only
+        // The verdict always comes from the facts — the model words it,
+        // never decides it. A forecast line is only
         // legal when the facts carry a forecast. Anything else fails
         // validation and the client falls back to its template rendering.
         const sanitized = sanitizeCoachReport(raw, body);

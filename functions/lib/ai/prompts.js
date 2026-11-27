@@ -438,7 +438,7 @@ Return ONLY the JSON object. No code fences. No prose.`;
             // model words it, never re-derives it, never collapses it to a
             // single date. The deterministic verdict in the facts is the
             // verdict; the model words it, never decides it (process.ts
-            // rejects a response whose verdict disagrees).
+            // always ships the facts' verdict).
             const facts = payload.facts;
             if (!facts || typeof facts !== "object") {
                 throw new Error("coachReport requires a facts object");
@@ -459,7 +459,7 @@ Return JSON only, with exactly these keys:
 - loadCheck: one line comparing this week's minutes with last week and the 4-week average when those are present.
 - nextFocus: one sentence naming the single most useful next session.
 - forecastLine: only when the facts carry a forecast.
-- chartNotes: REQUIRED. An object with one short sentence (max 160 characters) for EVERY chart whose data is present — do not skip any of them: volume (when trends.weeks has 2+ weeks), zoneMix (when any week has zoneMinutes), pace (when trends.pacePoints has 2+ points), drift (when trends.driftPoints has 2+ points), consistency (when trends.weeks has 2+ weeks), thenNow (when trends.thenNow is present). Each note is the coach's one-line read of that chart: a rise, a dip, a best, or a steady stretch, using only numbers from the facts. Be specific ("up from 120 to 185 minutes over 12 weeks"); never a generic line like "keep it up". Celebrate real progress; when something slipped, say so kindly.
+- chartNotes: REQUIRED. An object with one short sentence (max 160 characters) for EVERY chart whose data is present — do not skip any of them: volume (when trends.weeks has 2+ weeks), zoneMix (when any week has zoneMinutes), pace (when trends.pacePoints has 2+ points), drift (when trends.driftPoints has 2+ points), consistency (when trends.weeks has 2+ weeks), thenNow (when trends.thenNow is present). Each note is the coach's one-line read of that chart: a rise, a dip, a best, or a steady stretch, using only numbers copied exactly from the facts — never work out a new number (no differences, sums, averages or rounding, and never a value from the wrong week). Be specific ("up from 120 to 185 minutes over 12 weeks"); never a generic line like "keep it up". Celebrate real progress; when something slipped, say so kindly.
 - focus: {title, body}. title: 2-6 words, no numbers — the single most useful thing to do this week. body: 1-2 sentences on why, tied to the facts.
 - insights: list of 0-3 objects {kind, text}. kind "why": connect two facts that move together (e.g. weeks with a higher easy share and a lower drift, a longer streak and a faster easy pace). Say they "line up" or "go together" — never claim one caused the other, and never name a cause outside the facts. kind "feel" (only when trends.feel is present): compare how runs felt with what the heart rate showed — e.g. a run rated hard while inZonePct was high means the effort felt harder than the heart rate says, a run rated easy with a rising drift. Never guess at sleep, stress, illness or anything outside the facts. Skip an insight rather than state something weak or obvious.
 - milestoneLine: only when trends.milestone is present: one sentence naming the target pace and the weeksLow to weeksHigh range, worded as "if this trend holds" — never "you will".
