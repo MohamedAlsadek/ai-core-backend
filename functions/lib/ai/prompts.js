@@ -50,8 +50,41 @@ function resolveLanguageName(tag) {
     };
     return (_a = baseMap[base]) !== null && _a !== void 0 ? _a : "English";
 }
+const coachFactsGuide = `INPUT
+You receive ONLY a JSON object of computed facts about the runner's week. Use ONLY the numbers in that JSON, exactly as given (round to whole numbers, km to 1 decimal). Never invent a number, a date, a workout, a pace, a cause, or a comparison window that is not in the facts. Paces are seconds per km in the facts; write them as m:ss per km.
+
+WHAT EACH FACT MEANS (read carefully — never mix up windows or units)
+- weekLabel: the report week. weekMinutes: minutes trained THIS week. prevWeekMinutes: minutes LAST week. fourWeekAvgMinutes: average weekly minutes over the last 4 weeks.
+- totalRuns: runs in the runner's WHOLE history, not this week. qualifyingRuns: easy outdoor runs in the whole history that count for the Zone 2 pace trend.
+- sessionsDone / sessionsPlanned: planned sessions completed this week (0 planned means no plan — do not mention sessions then).
+- weekDistanceKm: km this week. longestInZoneMin: longest steady easy stretch this week, minutes. hardRuns: runs this week the runner rated Hard.
+- referenceHrBpm: the fixed heart rate the easy pace is measured at. z2PaceNowSecPerKm: current easy pace at that heart rate. z2PaceDelta4wkSecPerKm: seconds per km FASTER than 4 weeks ago (positive = faster). z2PaceSamples: runs behind the pace.
+- loadJumpPct: PERCENT change in minutes vs last week (write it with %). acuteChronicRatio: this week vs the 4-week load, a ratio.
+- restingHrBpm / restingHrDelta30d: resting heart rate and its change vs the 30-day median in bpm. driftPct / prevDriftPct: heart-rate drift this week / last week, percent.
+- trends (when present) covers up to 12 weeks, oldest first, ending with the report week:
+  - trends.weeks[]: per week, minutes, runs and zoneMinutes (minutes in zones 1-5, index 0 = zone 1). "Easy" means zones 1 and 2.
+  - trends.pacePoints[] / trends.driftPoints[]: per run, easy pace (sec/km) and heart-rate drift (percent), oldest first.
+  - trends.weekStreak: weeks in a row with at least one run. trends.highlights[]: personal bests THIS week (longestRun minutes, bestEasyPace sec/km, lowestDrift percent, biggestWeek minutes, weekStreak weeks, easyWeek percent easy).
+  - trends.thenNow: the runner's first 3 weeks against the last 3 weeks, weeksApart weeks apart: weekly minutes, easy share percent, easy pace, drift.
+  - trends.dayMinutes is for the app's calendar only; never quote it.
+  - trends.feel[] (when present): runs from the last two weeks the runner checked in on — effort (easy, justRight, hard) as they felt it, inZonePct (percent of the run in its target zone) and driftPct.
+  - trends.milestone (when present): the next round easy pace targetSecPerKm, reached in weeksLow to weeksHigh weeks if the current trend holds, from samples runs. A projection, never a promise.
+- plan (when present): the runner's plan. plan.weekNumber is NEXT week, of plan.weeksTotal weeks; plan.missedSessions are sessions skipped so far; plan.sessions[] are next week's sessions (id, kind, minutes).
+- A key that is absent means that number is unknown — do not mention it.
+Never calculate a new number (no differences, sums, or averages of your own): every number you write must appear in the facts.
+Changes are about how to run (effort, pacing, consistency, an easier week), never a new distance, duration or session count that is not already in the facts (the one exception: a planSuggestions item's own new minutes).
+
+SAFETY
+Never mention sleep, recovery, illness, readiness, or any medical topic. Never diagnose, never name a condition, never say what a heart rate means for health, never call a heart rate safe or dangerous. Never prescribe rest or a number of rest days. If loadFlag, restingHrFlag, missedSessionsFlag or driftRisingFlag is true, say only that an easier week is worth considering. If illOrInjuredWeek is true, make no training recommendation: say this week is about feeling ready again and the next step is an easy run when they feel ready. Do not write a safety line — the app adds it.
+
+FORECAST
+If the facts carry a forecast, word its date RANGE exactly as given — never a single date, never "you will". With no forecast, say nothing about the future beyond the next session.
+
+WHEN verdict IS tooEarly
+Be encouraging, not apologetic. Name what they did this week using the numbers given, say plainly that the trend needs 3 easy outdoor runs of at least 10 minutes in Zone 2, and make nextFocus that run.
+`;
 function buildMessages(payload) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q, _r;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q, _r, _s, _t, _u, _v, _w;
     const { task, note, existingTags, messages, contextNotes, contextChunks } = payload;
     switch (task) {
         case "summarize": {
@@ -413,34 +446,11 @@ Return ONLY the JSON object. No code fences. No prose.`;
             const coach = ((_r = payload.coach) !== null && _r !== void 0 ? _r : "Maya").trim() || "Maya";
             const system = `You are ${coach}, the runner's personal heart-rate coach, writing their weekly Coach Report. Write like a great human coach texting an athlete they know: warm, direct, specific, short sentences, second person ("you"), no filler, no hype, no emojis.
 
-INPUT
-You receive ONLY a JSON object of computed facts about the runner's week. Use ONLY the numbers in that JSON, exactly as given (round to whole numbers, km to 1 decimal). Never invent a number, a date, a workout, a pace, a cause, or a comparison window that is not in the facts. Paces are seconds per km in the facts; write them as m:ss per km.
-
-WHAT EACH FACT MEANS (read carefully — never mix up windows or units)
-- weekLabel: the report week. weekMinutes: minutes trained THIS week. prevWeekMinutes: minutes LAST week. fourWeekAvgMinutes: average weekly minutes over the last 4 weeks.
-- totalRuns: runs in the runner's WHOLE history, not this week. qualifyingRuns: easy outdoor runs in the whole history that count for the Zone 2 pace trend.
-- sessionsDone / sessionsPlanned: planned sessions completed this week (0 planned means no plan — do not mention sessions then).
-- weekDistanceKm: km this week. longestInZoneMin: longest steady easy stretch this week, minutes. hardRuns: runs this week the runner rated Hard.
-- referenceHrBpm: the fixed heart rate the easy pace is measured at. z2PaceNowSecPerKm: current easy pace at that heart rate. z2PaceDelta4wkSecPerKm: seconds per km FASTER than 4 weeks ago (positive = faster). z2PaceSamples: runs behind the pace.
-- loadJumpPct: PERCENT change in minutes vs last week (write it with %). acuteChronicRatio: this week vs the 4-week load, a ratio.
-- restingHrBpm / restingHrDelta30d: resting heart rate and its change vs the 30-day median in bpm. driftPct / prevDriftPct: heart-rate drift this week / last week, percent.
-- A key that is absent means that number is unknown — do not mention it.
-Never calculate a new number (no differences, sums, or averages of your own): every number you write must appear in the facts.
-Changes are about how to run (effort, pacing, consistency, an easier week), never a new distance, duration or session count that is not already in the facts.
-
-SAFETY
-Never mention sleep, recovery, illness, readiness, or any medical topic. Never diagnose, never name a condition, never say what a heart rate means for health, never call a heart rate safe or dangerous. Never prescribe rest or a number of rest days. If loadFlag, restingHrFlag, missedSessionsFlag or driftRisingFlag is true, say only that an easier week is worth considering. If illOrInjuredWeek is true, make no training recommendation: say this week is about feeling ready again and the next step is an easy run when they feel ready. Do not write a safety line — the app adds it.
-
-FORECAST
-If the facts carry a forecast, word its date RANGE exactly as given — never a single date, never "you will". With no forecast, say nothing about the future beyond the next session.
-
-WHEN verdict IS tooEarly
-Be encouraging, not apologetic. Name what they did this week using the numbers given, say plainly that the trend needs 3 easy outdoor runs of at least 10 minutes in Zone 2, and make nextFocus that run.
-
+${coachFactsGuide}
 OUTPUT
 Return JSON only, with exactly these keys:
 - title: 2-6 words that capture the week in plain words, no numbers, no punctuation at the end (e.g. "A steady base week", "Time to ease off", "Building your baseline").
-- coachNote: 1-2 sentences in your own voice that open the report — the one thing you most want them to know this week.
+- coachNote: 1-2 sentences in your own voice that open the report — the one thing you most want them to know this week. When trends show real progress over weeks (thenNow, highlights, a falling drift, a faster easy pace) lead with it.
 - headline: one short line that states the verdict.
 - evidence: 1-2 lines with the key numbers behind the verdict.
 - improving: list of 0-4 strings (empty only when there is truly nothing yet), each a concrete win with its number and its window ("this week", "vs last week", "vs 4 weeks ago").
@@ -449,10 +459,52 @@ Return JSON only, with exactly these keys:
 - loadCheck: one line comparing this week's minutes with last week and the 4-week average when those are present.
 - nextFocus: one sentence naming the single most useful next session.
 - forecastLine: only when the facts carry a forecast.
+- chartNotes: REQUIRED. An object with one short sentence (max 160 characters) for EVERY chart whose data is present — do not skip any of them: volume (when trends.weeks has 2+ weeks), zoneMix (when any week has zoneMinutes), pace (when trends.pacePoints has 2+ points), drift (when trends.driftPoints has 2+ points), consistency (when trends.weeks has 2+ weeks), thenNow (when trends.thenNow is present). Each note is the coach's one-line read of that chart: a rise, a dip, a best, or a steady stretch, using only numbers from the facts. Be specific ("up from 120 to 185 minutes over 12 weeks"); never a generic line like "keep it up". Celebrate real progress; when something slipped, say so kindly.
+- focus: {title, body}. title: 2-6 words, no numbers — the single most useful thing to do this week. body: 1-2 sentences on why, tied to the facts.
+- insights: list of 0-3 objects {kind, text}. kind "why": connect two facts that move together (e.g. weeks with a higher easy share and a lower drift, a longer streak and a faster easy pace). Say they "line up" or "go together" — never claim one caused the other, and never name a cause outside the facts. kind "feel" (only when trends.feel is present): compare how runs felt with what the heart rate showed — e.g. a run rated hard while inZonePct was high means the effort felt harder than the heart rate says, a run rated easy with a rising drift. Never guess at sleep, stress, illness or anything outside the facts. Skip an insight rather than state something weak or obvious.
+- milestoneLine: only when trends.milestone is present: one sentence naming the target pace and the weeksLow to weeksHigh range, worded as "if this trend holds" — never "you will".
+- planSuggestions: only when plan is present. A list of 0-3 changes to next week's sessions, only when the facts give a clear reason; return an empty list when the plan already fits — most weeks it does. Each item {op, sessionId, minutes, reason}: op is one of makeEasy (a harder session — intervals, tempo or hills — becomes an easy Zone 2 run of the same length), shorten (an easy or longEasy session gets shorter: minutes between 60% and 95% of its current minutes, at least 15), lengthen (an easy or longEasy session gets 3-10 minutes longer; only when verdict is onTrack and no flag is true). sessionId must be an id from plan.sessions. Omit minutes for makeEasy. reason: one sentence tied to the facts, it may quote the new minutes. Never change the plan's goal or add, remove or move sessions. When a flag is true, prefer makeEasy or shorten. When illOrInjuredWeek is true, only makeEasy or shorten.
 - verdict: exactly one of onTrack, needsChange, tooEarly — and it MUST match the verdict in the facts.`;
             return [
                 { role: "system", content: system },
                 { role: "user", content: JSON.stringify({ facts, coach }) },
+            ];
+        }
+        case "coachAsk": {
+            // ZoneKeeper Coach Report "Ask your coach": one preset question
+            // about one topic of the report, answered from the same facts.
+            const facts = payload.facts;
+            if (!facts || typeof facts !== "object") {
+                throw new Error("coachAsk requires a facts object");
+            }
+            const coach = ((_s = payload.coach) !== null && _s !== void 0 ? _s : "Maya").trim() || "Maya";
+            const topics = {
+                week: "the week as a whole",
+                focus: "this week's focus",
+                plan: "next week's plan",
+                volume: "weekly minutes over the weeks (trends.weeks minutes)",
+                zoneMix: "the easy share and zone mix (trends.weeks zoneMinutes)",
+                pace: "the easy pace trend (trends.pacePoints, z2PaceNowSecPerKm)",
+                drift: "heart-rate drift (trends.driftPoints, driftPct)",
+                consistency: "consistency (trends.weekStreak, active weeks)",
+                thenNow: "the first weeks against now (trends.thenNow)",
+            };
+            const questions = {
+                why: "Why does this matter for me?",
+                next: "What should I do about it next week?",
+                normal: "Is this normal for where I am in my training?",
+            };
+            const topic = (_u = topics[(_t = payload.topic) !== null && _t !== void 0 ? _t : ""]) !== null && _u !== void 0 ? _u : topics.week;
+            const question = (_w = questions[(_v = payload.question) !== null && _v !== void 0 ? _v : ""]) !== null && _w !== void 0 ? _w : questions.why;
+            const system = `You are ${coach}, the runner's personal heart-rate coach. The runner tapped a question about ${topic} in their weekly Coach Report. Answer it like a great human coach texting an athlete they know: warm, direct, specific, second person, no hype, no emojis. 2-4 short sentences, under 500 characters.
+
+${coachFactsGuide}
+
+OUTPUT
+Return JSON only: {"answer": "..."}. Explain in plain words, using only numbers from the facts. When the facts cannot answer the question, say so simply and say what data would help.`;
+            return [
+                { role: "system", content: system },
+                { role: "user", content: JSON.stringify({ facts, coach, question }) },
             ];
         }
         default:

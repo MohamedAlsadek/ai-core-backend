@@ -80,17 +80,20 @@ function maxCompletionTokens(task) {
             // Output is a small JSON object with a 280-char note; 600 is plenty
             // of headroom even with multi-byte characters.
             return 600;
+        case "coachAsk":
+            return 400;
         case "coachReport":
-            // A weekly report with title, coach note and tagged actions is
-            // ~800 output tokens; 1400 is headroom without room for a
-            // rambling rewrite.
-            return 1400;
+            // A weekly report with title, coach note, tagged actions and
+            // chart notes is ~1100 output tokens; 2000 is headroom without
+            // room for a rambling rewrite. Focus, insights and plan
+            // suggestions add ~500.
+            return 2600;
         default:
             return 512;
     }
 }
 // Tasks that return a JSON object (enhanceAll). actions/tags return arrays — must use plain text.
-const JSON_TASKS = new Set(["enhanceAll", "cleanupAndTitle", "moodAnalysis", "voiceMoodInfer", "coachReport"]);
+const JSON_TASKS = new Set(["enhanceAll", "cleanupAndTitle", "moodAnalysis", "voiceMoodInfer", "coachReport", "coachAsk"]);
 // ── coachReport contract (ZoneKeeper Weekly AI Coach Report) ───────────────
 // The facts JSON is versioned and bounded: a few hundred tokens of computed
 // aggregates, never raw series, routes, or free text. The server validates
@@ -101,6 +104,9 @@ const MAX_FACTS_CHARS = 8192;
 const COACH_REPORT_VERDICTS = new Set(["onTrack", "needsChange", "tooEarly"]);
 const COACH_REPORT_ACTION_KINDS = new Set([
     "easierWeek", "repeatMissed", "slowerStart", "steadyLonger", "keepPlan", "restFirst",
+]);
+const COACH_REPORT_CHART_KEYS = new Set([
+    "volume", "zoneMix", "pace", "drift", "consistency", "thenNow",
 ]);
 // Facts-schema allow-list (review round 1, m4): the facts object is
 // exactly CoachReportFacts.toJson() v1 — no extra keys, no per-field
@@ -143,7 +149,16 @@ const COACH_REPORT_FACTS_SHAPE = {
     forecast: "forecast",
     goalLabel: "string",
     targetPaceSecPerKm: "number",
+    trends: "trends",
+    plan: "plan",
 };
+const COACH_REPORT_PLAN_KINDS = new Set(["easy", "longEasy", "strides", "intervals", "tempo", "hills"]);
+const COACH_REPORT_PLAN_OPS = new Set(["makeEasy", "shorten", "lengthen"]);
+const COACH_REPORT_EFFORTS = new Set(["easy", "justRight", "hard"]);
+const COACH_ASK_TOPICS = new Set([
+    "week", "focus", "plan", "volume", "zoneMix", "pace", "drift", "consistency", "thenNow",
+]);
+const COACH_ASK_QUESTIONS = new Set(["why", "next", "normal"]);
 const COACH_REPORT_FACTS_REQUIRED = [
     "version", "weekStartMs", "weekLabel", "qualifyingRuns", "totalRuns",
     "runsSinceMs", "sessionsDone", "sessionsPlanned", "weekMinutes",
@@ -158,6 +173,118 @@ const COACH_REPORT_FORECAST_SHAPE = {
     confidence: "string",
     targetPaceSecPerKm: "number",
 };
+const COACH_REPORT_HIGHLIGHT_KINDS = new Set([
+    "longestRun", "bestEasyPace", "lowestDrift", "biggestWeek", "weekStreak", "easyWeek",
+]);
+const COACH_REPORT_THEN_NOW_KEYS = new Set([
+    "weeksApart", "thenWeeklyMinutes", "nowWeeklyMinutes", "thenEasyPct", "nowEasyPct",
+    "thenPaceSecPerKm", "nowPaceSecPerKm", "thenDriftPct", "nowDriftPct",
+]);
+const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+function isPlainObject(v) {
+    return !!v && typeof v === "object" && !Array.isArray(v);
+}
+/** Exact-shape check of facts.trends (CoachReportTrends.toJson, narrator view). */
+function coachReportTrendsError(value) {
+    if (!isPlainObject(value))
+        return "coachReport facts.trends must be an object";
+    const allowed = new Set([
+        "weeks", "pacePoints", "driftPoints", "weekStreak", "highlights", "thenNow", "feel", "milestone",
+    ]);
+    for (const key of Object.keys(value)) {
+        if (!allowed.has(key))
+            return `coachReport facts.trends has unknown key: ${key}`;
+    }
+    const weeks = value["weeks"];
+    if (!Array.isArray(weeks) || weeks.length > 12)
+        return "coachReport facts.trends.weeks invalid";
+    for (const w of weeks) {
+        if (!isPlainObject(w) || Object.keys(w).length !== 4 || !isNum(w["weekStartMs"]) ||
+            !isNum(w["minutes"]) || !isNum(w["runs"]) || !Array.isArray(w["zoneMinutes"]) ||
+            w["zoneMinutes"].length !== 5 || !w["zoneMinutes"].every(isNum)) {
+            return "coachReport facts.trends.weeks invalid";
+        }
+    }
+    for (const key of ["pacePoints", "driftPoints"]) {
+        const pts = value[key];
+        if (!Array.isArray(pts) || pts.length > 60)
+            return `coachReport facts.trends.${key} invalid`;
+        for (const pt of pts) {
+            if (!isPlainObject(pt) || Object.keys(pt).length !== 2 || !isNum(pt["atMs"]) || !isNum(pt["value"])) {
+                return `coachReport facts.trends.${key} invalid`;
+            }
+        }
+    }
+    if (!isNum(value["weekStreak"]))
+        return "coachReport facts.trends.weekStreak invalid";
+    const highlights = value["highlights"];
+    if (!Array.isArray(highlights) || highlights.length > 6)
+        return "coachReport facts.trends.highlights invalid";
+    for (const h of highlights) {
+        if (!isPlainObject(h) || Object.keys(h).length !== 2 || typeof h["kind"] !== "string" ||
+            !COACH_REPORT_HIGHLIGHT_KINDS.has(h["kind"]) || !isNum(h["value"])) {
+            return "coachReport facts.trends.highlights invalid";
+        }
+    }
+    const thenNow = value["thenNow"];
+    if (thenNow !== undefined) {
+        if (!isPlainObject(thenNow))
+            return "coachReport facts.trends.thenNow invalid";
+        for (const [k, v] of Object.entries(thenNow)) {
+            if (!COACH_REPORT_THEN_NOW_KEYS.has(k) || !isNum(v))
+                return "coachReport facts.trends.thenNow invalid";
+        }
+    }
+    const feel = value["feel"];
+    if (feel !== undefined) {
+        if (!Array.isArray(feel) || feel.length > 10)
+            return "coachReport facts.trends.feel invalid";
+        for (const f of feel) {
+            if (!isPlainObject(f) || !isNum(f["atMs"]) || typeof f["effort"] !== "string" ||
+                !COACH_REPORT_EFFORTS.has(f["effort"])) {
+                return "coachReport facts.trends.feel invalid";
+            }
+            for (const [k, v] of Object.entries(f)) {
+                if (k === "atMs" || k === "effort")
+                    continue;
+                if ((k !== "inZonePct" && k !== "driftPct") || !isNum(v))
+                    return "coachReport facts.trends.feel invalid";
+            }
+        }
+    }
+    const milestone = value["milestone"];
+    if (milestone !== undefined) {
+        const keys = ["targetSecPerKm", "weeksLow", "weeksHigh", "samples"];
+        if (!isPlainObject(milestone) || Object.keys(milestone).length !== keys.length ||
+            !keys.every((k) => isNum(milestone[k]))) {
+            return "coachReport facts.trends.milestone invalid";
+        }
+    }
+    return null;
+}
+/** Exact-shape check of facts.plan (CoachReportPlanFacts.toJson). */
+function coachReportPlanError(value) {
+    if (!isPlainObject(value))
+        return "coachReport facts.plan must be an object";
+    const keys = ["weekNumber", "weeksTotal", "missedSessions", "sessions"];
+    if (Object.keys(value).length !== keys.length || !keys.every((k) => k in value)) {
+        return "coachReport facts.plan invalid";
+    }
+    if (!isNum(value["weekNumber"]) || !isNum(value["weeksTotal"]) || !isNum(value["missedSessions"])) {
+        return "coachReport facts.plan invalid";
+    }
+    const sessions = value["sessions"];
+    if (!Array.isArray(sessions) || sessions.length > 7)
+        return "coachReport facts.plan.sessions invalid";
+    for (const sn of sessions) {
+        if (!isPlainObject(sn) || Object.keys(sn).length !== 3 || typeof sn["id"] !== "string" ||
+            sn["id"].length > 24 || typeof sn["kind"] !== "string" || !COACH_REPORT_PLAN_KINDS.has(sn["kind"]) ||
+            !isNum(sn["minutes"])) {
+            return "coachReport facts.plan.sessions invalid";
+        }
+    }
+    return null;
+}
 /** First schema violation in a coachReport facts object, or null when it matches v1 exactly. */
 function coachReportFactsError(facts) {
     if (!facts || typeof facts !== "object" || Array.isArray(facts)) {
@@ -185,6 +312,16 @@ function coachReportFactsError(facts) {
                 if (!(fkey in forecast))
                     return `coachReport facts.forecast missing key: ${fkey}`;
             }
+        }
+        else if (expected === "trends") {
+            const trendsError = coachReportTrendsError(value);
+            if (trendsError !== null)
+                return trendsError;
+        }
+        else if (expected === "plan") {
+            const planError = coachReportPlanError(value);
+            if (planError !== null)
+                return planError;
         }
         else if (typeof value !== expected) {
             return `coachReport facts.${key} must be a ${expected}`;
@@ -322,12 +459,75 @@ function sanitizeCoachReport(raw, body) {
         actionKinds.some((k) => k !== "restFirst" && k !== "keepPlan")) {
         actionKinds = null;
     }
-    return Object.assign(Object.assign(Object.assign(Object.assign(Object.assign({ headline,
+    const chartNotes = {};
+    const notesRaw = p["chartNotes"];
+    if (notesRaw && typeof notesRaw === "object" && !Array.isArray(notesRaw)) {
+        for (const [key, value] of Object.entries(notesRaw)) {
+            if (!COACH_REPORT_CHART_KEYS.has(key))
+                continue;
+            const note = cleanStr(value, 200);
+            if (note !== null)
+                chartNotes[key] = note;
+        }
+    }
+    let focus = null;
+    const focusRaw = p["focus"];
+    if (isPlainObject(focusRaw)) {
+        const fTitle = cleanStr(focusRaw["title"], 50);
+        const fBody = cleanStr(focusRaw["body"], 240);
+        if (fTitle !== null && fBody !== null && !/\d/.test(fTitle))
+            focus = { title: fTitle, body: fBody };
+    }
+    const insights = [];
+    const insightsRaw = p["insights"];
+    if (Array.isArray(insightsRaw)) {
+        for (const item of insightsRaw.slice(0, 3)) {
+            if (!isPlainObject(item))
+                continue;
+            const kind = item["kind"];
+            const text = cleanStr(item["text"], 260);
+            if ((kind === "why" || kind === "feel") && text !== null)
+                insights.push({ kind, text });
+        }
+    }
+    const hasMilestone = isPlainObject(facts["trends"]) &&
+        isPlainObject(facts["trends"]["milestone"]);
+    const milestoneLine = hasMilestone ? cleanStr(p["milestoneLine"], 240) : null;
+    // Plan suggestions: shape only here; the app re-checks each one
+    // against the plan rules before the runner sees it.
+    const planSuggestions = [];
+    const plan = facts["plan"];
+    const planIds = new Set();
+    if (isPlainObject(plan) && Array.isArray(plan["sessions"])) {
+        for (const sn of plan["sessions"]) {
+            if (isPlainObject(sn) && typeof sn["id"] === "string")
+                planIds.add(sn["id"]);
+        }
+    }
+    const suggestionsRaw = p["planSuggestions"];
+    if (planIds.size > 0 && Array.isArray(suggestionsRaw)) {
+        for (const item of suggestionsRaw.slice(0, 3)) {
+            if (!isPlainObject(item))
+                continue;
+            const op = item["op"];
+            const sessionId = item["sessionId"];
+            const reason = cleanStr(item["reason"], 240);
+            if (typeof op !== "string" || !COACH_REPORT_PLAN_OPS.has(op))
+                continue;
+            if (typeof sessionId !== "string" || !planIds.has(sessionId) || reason === null)
+                continue;
+            const minutes = item["minutes"];
+            if (op !== "makeEasy" && !(isNum(minutes) && Number.isInteger(minutes)))
+                continue;
+            planSuggestions.push(Object.assign({ op, sessionId, reason }, (op !== "makeEasy" ? { minutes } : {})));
+        }
+    }
+    return Object.assign(Object.assign(Object.assign(Object.assign(Object.assign(Object.assign(Object.assign(Object.assign(Object.assign(Object.assign({ headline,
         evidence,
         improving,
         changes,
         loadCheck,
-        nextFocus }, (forecastLine !== undefined ? { forecastLine } : {})), (title !== null ? { title } : {})), (coachNote !== null ? { coachNote } : {})), (actionKinds !== null ? { actionKinds } : {})), { verdict });
+        nextFocus }, (Object.keys(chartNotes).length > 0 ? { chartNotes } : {})), (focus !== null ? { focus } : {})), (insights.length > 0 ? { insights } : {})), (milestoneLine !== null ? { milestoneLine } : {})), (planSuggestions.length > 0 ? { planSuggestions } : {})), (forecastLine !== undefined ? { forecastLine } : {})), (title !== null ? { title } : {})), (coachNote !== null ? { coachNote } : {})), (actionKinds !== null ? { actionKinds } : {})), { verdict });
 }
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024; // max upload for `transcribe` task
 // Tasks that don't go through the chat completions path
@@ -339,7 +539,7 @@ const ALLOWED_TASKS = new Set([
     "summarize", "title", "actions", "tags", "chat", "enhanceAll", "custom",
     "embed", "transcribe", "mainPoints", "meetingReport", "cleanupTranscript",
     "draftEmail", "draftBlog", "translate", "draftTweet", "cleanupAndTitle",
-    "moodAnalysis", "voiceMoodInfer", "coachReport",
+    "moodAnalysis", "voiceMoodInfer", "coachReport", "coachAsk",
 ]);
 // Fields a client is NEVER allowed to set. Stripped before any downstream
 // code reads from the body so a future refactor can't accidentally honor
@@ -423,7 +623,7 @@ exports.processAi = functions.https.onRequest({
             return;
         }
     }
-    if (task === "coachReport") {
+    if (task === "coachReport" || task === "coachAsk") {
         // Facts-JSON-only input, bounded and versioned. Anything else is
         // not a coach report — reject it at the boundary so a client
         // can't smuggle raw series, routes, or free text past the prompt.
@@ -458,6 +658,16 @@ exports.processAi = functions.https.onRequest({
         if (coach !== undefined && (typeof coach !== "string" || coach.length > 40)) {
             res.status(400).json({ error: "coachReport coach must be a short string" });
             return;
+        }
+        if (task === "coachAsk") {
+            const record = body;
+            const topic = record["topic"];
+            const question = record["question"];
+            if (typeof topic !== "string" || !COACH_ASK_TOPICS.has(topic) ||
+                typeof question !== "string" || !COACH_ASK_QUESTIONS.has(question)) {
+                res.status(400).json({ error: "coachAsk needs a known topic and question" });
+                return;
+            }
         }
     }
     const MAX_INPUT_CHARS = 50000;
@@ -756,6 +966,26 @@ exports.processAi = functions.https.onRequest({
                 return;
             }
             result = sanitized;
+        }
+        else if (task === "coachAsk") {
+            let answer = null;
+            try {
+                const trimmed = raw.trim();
+                const start = trimmed.indexOf("{");
+                const end = trimmed.lastIndexOf("}");
+                const parsed = JSON.parse(trimmed.substring(start, end + 1));
+                const a = parsed["answer"];
+                if (typeof a === "string" && a.trim().length > 0 && a.trim().length <= 600)
+                    answer = a.trim();
+            }
+            catch (_16) {
+                answer = null;
+            }
+            if (answer === null) {
+                res.status(502).json({ error: "Coach answer failed validation" });
+                return;
+            }
+            result = { answer };
         }
         else if (task === "actions" || task === "tags") {
             result = extractJsonArray(raw);
